@@ -4,6 +4,8 @@ import sys
 
 import pygame as pg
 
+import sound_manager
+
 # このファイルがあるフォルダを基準に画像や音を読み込む
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
@@ -80,13 +82,16 @@ class Character:
 
     def add_mp(self, amount: int) -> None:
         """
-        MPを増減させるメソッド。
+        MPを増減させ、進化して姿が変わったら落ブルSEを鳴らすメソッド。
         引数：amount（MPの変化量）
         戻り値：なし
         """
+        old_growth = self.get_growth_name()
         self.mp += amount
         if self.mp < 0:
             self.mp = 0
+        if amount > 0 and self.get_growth_name() != old_growth:
+            sound_manager.play_se("ochiburu")
 
     def get_growth_name(self) -> str:
         """
@@ -266,32 +271,42 @@ def run_placeholder_event(
 ) -> bool:
     """
     仮の成長イベント画面を実行する関数。
+    画面クリックまたはSpaceキーでイベント終了し、自動で次のイベントへ進む。
     引数：screen（画面Surface），clock（Clock），char（Character），
           event_num（イベント番号），start_ticks（開始時刻），
           font_md（中フォント），font_sm（小フォント）
     戻り値：通常終了または時間切れならTrue，ウィンドウの×が押されたらFalse
     """
-    btn_next = Button((355, 480, 250, 75), "成長してつぎへ", GREEN)
+    last_tick_sec = get_remaining_sec(start_ticks)
+    sound_manager.play_bgm("event")
 
     while True:
         remaining_sec = get_remaining_sec(start_ticks)
         if remaining_sec <= 0:
             return True
+        if remaining_sec <= 10 and remaining_sec != last_tick_sec:
+            sound_manager.play_se("tick")
+            last_tick_sec = remaining_sec
 
         for event in pg.event.get():
             if event.type == pg.QUIT:
                 return False
             if event.type == pg.MOUSEBUTTONDOWN:
-                if btn_next.is_clicked(event.pos):
-                    char.add_mp(10)
-                    return True
+                sound_manager.play_se("radar_near")
+                char.add_mp(10)
+                return True
+            if event.type == pg.KEYDOWN and event.key == pg.K_SPACE:
+                sound_manager.play_se("radar_near")
+                char.add_mp(10)
+                return True
 
         screen.fill(BG_COLOR)
         draw_status(screen, font_sm, char, remaining_sec)
-        char.draw(screen, (WIDTH // 2, 255))
+        char.draw(screen, (WIDTH // 2, 265))
         msg = f"イベント {event_num}（ここにメンバーの追加機能が入ります）"
-        draw_text(screen, font_md, msg, (WIDTH // 2, 415), BLACK, center=True)
-        btn_next.draw(screen, font_md)
+        hint = "※ 仮動作：クリック または Spaceキー で次へ"
+        draw_text(screen, font_md, msg, (WIDTH // 2, 435), BLACK, center=True)
+        draw_text(screen, font_sm, hint, (WIDTH // 2, 490), BLUE, center=True)
 
         pg.display.update()
         clock.tick(60)
@@ -299,13 +314,16 @@ def run_placeholder_event(
 
 def main() -> None:
     """
-    ゲーム全体の進行を管理する関数（スタート → 1分間育成 → 強制ラスボス）。
+    ゲーム全体の進行を管理する関数（スタート → ランダム連続イベント → 強制ラスボス）。
     引数：なし
     戻り値：なし
     """
     pg.display.set_caption("育成してラスボスを倒せ！")
     screen = pg.display.set_mode((WIDTH, HEIGHT))
     clock = pg.time.Clock()
+
+    # 音声（SE）を最初に1回だけ読み込む
+    sound_manager.init_sounds()
 
     font_lg = load_font(40)
     font_md = load_font(26)
@@ -320,18 +338,43 @@ def main() -> None:
 
     char = Character(char_images)
     start_ticks = 0
-    state = "start"  # 現在の画面（start / hub / boss / result）
+    state = "start"  # 現在の画面（start / playing / boss / result）
     result_text = ""
 
     btn_start = Button((355, 470, 250, 80), "スタート", BLUE)
-    btn_event = Button((345, 470, 270, 80), "成長イベントへ！", GREEN)
     btn_fight = Button((355, 480, 250, 80), "たたかう！", RED)
     btn_retry = Button((355, 480, 250, 80), "もういちど", GREEN)
 
     while True:
-        remaining_sec = get_remaining_sec(start_ticks)
-        if state == "hub" and remaining_sec <= 0:
-            state = "boss"
+        # プレイ中は自動でランダムな追加イベントを繰り返し、時間切れで強制ボス戦
+        if state == "playing":
+            if get_remaining_sec(start_ticks) <= 0:
+                state = "boss"
+                sound_manager.play_bgm("boss")
+                sound_manager.play_se("sakibare")  # ボス戦突入で先バレ音
+                continue
+
+            event_num = random.randint(1, NUM_STAGES)
+            sound_manager.play_se("warp")
+            keep_running = run_placeholder_event(
+                screen,
+                clock,
+                char,
+                event_num,
+                start_ticks,
+                font_md,
+                font_sm,
+            )
+            if not keep_running:
+                return
+
+            if get_remaining_sec(start_ticks) <= 0:
+                state = "boss"
+                sound_manager.play_bgm("boss")
+                sound_manager.play_se("sakibare")
+            else:
+                char.event_count += 1
+            continue
 
         for event in pg.event.get():
             if event.type == pg.QUIT:
@@ -341,39 +384,31 @@ def main() -> None:
                 if state == "start":
                     if btn_start.is_clicked(event.pos):
                         start_ticks = pg.time.get_ticks()
-                        state = "hub"
-                elif state == "hub":
-                    if btn_event.is_clicked(event.pos):
-                        event_num = random.randint(1, NUM_STAGES)
-                        keep_running = run_placeholder_event(
-                            screen,
-                            clock,
-                            char,
-                            event_num,
-                            start_ticks,
-                            font_md,
-                            font_sm,
-                        )
-                        if not keep_running:
-                            return
-                        if get_remaining_sec(start_ticks) <= 0:
-                            state = "boss"
-                        else:
-                            char.event_count += 1
+                        state = "playing"
+                        sound_manager.play_se("start")
+                        sound_manager.play_bgm("main")
                 elif state == "boss":
                     if btn_fight.is_clicked(event.pos):
                         if char.mp >= BOSS_MP:
+                            sound_manager.play_se("impact_flash")
+                            if char.get_growth_name() == "コンピュータこうかとん":
+                                sound_manager.play_se("clear_high")
+                            else:
+                                sound_manager.play_se("clear_normal")
                             result_text = (
                                 f"勝利！ {char.get_growth_name()}（MP {char.mp}）で撃破！"
                             )
                         else:
+                            sound_manager.play_se("radar_far")
                             result_text = (
                                 f"敗北… MP {char.mp}（ボスMP {BOSS_MP}）"
                             )
                         state = "result"
                 elif state == "result":
                     if btn_retry.is_clicked(event.pos):
+                        sound_manager.play_se("lock")
                         char = Character(char_images)
+                        sound_manager.stop_bgm()
                         state = "start"
 
         if state == "start":
@@ -388,19 +423,6 @@ def main() -> None:
             )
             char.draw(screen, (WIDTH // 2, 310))
             btn_start.draw(screen, font_md)
-        elif state == "hub":
-            screen.fill(BG_COLOR)
-            draw_status(screen, font_sm, char, remaining_sec)
-            char.draw(screen, (WIDTH // 2, 260))
-            draw_text(
-                screen,
-                font_md,
-                "1分間でたくさん育成しよう！（0秒で強制ボス戦）",
-                (WIDTH // 2, 415),
-                BLACK,
-                center=True,
-            )
-            btn_event.draw(screen, font_md)
         elif state == "boss":
             screen.fill(BOSS_BG_COLOR)
             draw_text(
